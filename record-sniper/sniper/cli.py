@@ -16,7 +16,7 @@ from .http import safe_error
 from .models import Deal, Listing, WantItem
 from .notify import Notifier
 from .scoring import buy_under, evaluate
-from .spotify import SpotifyAuth, SpotifyClient, analyze, to_wants
+from .spotify import SpotifyAuth, SpotifyClient, analyze, parse_playlist_ref, to_wants
 from .sources import build_sources
 from .sources.discogs import DiscogsClient, PriceGuide
 from .wantlist import load_wantlist, write_wantlist
@@ -155,7 +155,20 @@ def cmd_spotify(cfg: Config, store: Store, args) -> int:
         return 2
     auth = SpotifyAuth(cfg.spotify_client_id, cfg.path("spotify_token.json"), cfg.spotify_redirect_uri)
     client = SpotifyClient(auth.access_token(open_browser=not args.no_browser))
-    tracks = client.saved_tracks()
+    tracks: list[dict] = []
+    if args.playlist:
+        for ref in args.playlist:
+            pid = parse_playlist_ref(ref)
+            found = [{"id": pid, "name": ref}] if pid else client.find_playlists(ref)
+            if not found:
+                print(f"No playlist of yours is named {ref!r}.")
+                return 2
+            for pl in found:
+                got = client.playlist_tracks(pl["id"])
+                print(f"  read {len(got)} songs from playlist {pl.get('name') or pl['id']!r}")
+                tracks += got
+    if args.include_liked or not args.playlist:
+        tracks += client.saved_tracks()
     try:
         top = client.top_artists()
     except Exception as e:  # top artists are a bonus signal; don't fail without them
@@ -166,7 +179,7 @@ def cmd_spotify(cfg: Config, store: Store, args) -> int:
     have = {w.key for w in _safe_wantlist(cfg)}
     albums = [a for a in albums if WantItem(a.artist, a.title).key not in have][: args.limit]
 
-    print(f"{len(tracks)} liked songs -> {len(albums)} album suggestions not already on your wantlist\n")
+    print(f"{len(tracks)} songs -> {len(albums)} album suggestions not already on your wantlist\n")
     for n, a in enumerate(albums, 1):
         print(f"{n:>3}. {a.artist} - {a.title}" + (f" ({a.year})" if a.year else "") + f"   [{a.reason()}]")
     if top:
@@ -231,6 +244,10 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--min-liked", type=int, default=2, help="liked songs needed from an album (default 2)")
     sp.add_argument("--min-fraction", type=float, default=0.3, help="...or this share of the album liked (default 0.3)")
     sp.add_argument("--limit", type=int, default=50)
+    sp.add_argument("--playlist", action="append", metavar="NAME_OR_URL",
+                    help='use this playlist instead of Liked Songs (repeatable; a name matches every playlist of yours '
+                         'with that name, e.g. --playlist "road trip")')
+    sp.add_argument("--include-liked", action="store_true", help="also count Liked Songs when using --playlist")
     sp.add_argument("--add", action="store_true", help="add the suggestions to your wantlist.csv")
     sp.add_argument("--no-browser", action="store_true", help="print the login URL instead of opening a browser")
     sp.add_argument("-o", "--output", default="suggestions.csv")

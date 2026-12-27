@@ -78,10 +78,10 @@ class Spotify(unittest.TestCase):
     def test_token_file_private_and_refresh(self):
         with tempfile.TemporaryDirectory() as td:
             a = spotify.SpotifyAuth("cid", Path(td) / "t.json")
-            a._save({"access_token": "A", "refresh_token": "R", "expires_in": 3600})
+            a._save({"access_token": "A", "refresh_token": "R", "expires_in": 3600, "scope": spotify.SCOPES})
             self.assertEqual((Path(td) / "t.json").stat().st_mode & 0o777, 0o600)
             self.assertEqual(a.access_token(), "A")                    # still valid → no network
-            a._save({"access_token": "OLD", "refresh_token": "R", "expires_in": 0})
+            a._save({"access_token": "OLD", "refresh_token": "R", "expires_in": 0, "scope": spotify.SCOPES})
             with mock.patch.object(a, "_token_request", return_value={"access_token": "NEW", "expires_in": 3600}) as m:
                 self.assertEqual(a.access_token(), "NEW")
             self.assertEqual(m.call_args[0][0]["grant_type"], "refresh_token")
@@ -96,7 +96,7 @@ class Spotify(unittest.TestCase):
             from sniper.db import Store
             cfg = Config(spotify_client_id="cid", base_dir=td)
             args = mock.Mock(min_liked=2, min_fraction=0.3, limit=50, add=True, no_browser=True,
-                             output=str(td / "suggestions.csv"))
+                             playlist=None, include_liked=False, output=str(td / "suggestions.csv"))
             with mock.patch.object(cli, "SpotifyAuth") as A, mock.patch.object(cli, "SpotifyClient") as C:
                 A.return_value.access_token.return_value = "tok"
                 C.return_value.saved_tracks.return_value = TRACKS
@@ -111,3 +111,66 @@ class Spotify(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Playlists(unittest.TestCase):
+    PID = "AAAAAAAAAAAAAAAAAAAAAA"
+
+    def test_parse_ref(self):
+        f = spotify.parse_playlist_ref
+        self.assertEqual(f(f"https://open.spotify.com/playlist/{self.PID}?si=abc"), self.PID)
+        self.assertEqual(f(f"spotify:playlist:{self.PID}"), self.PID)
+        self.assertEqual(f(self.PID), self.PID)
+        self.assertIsNone(f("road trip"))
+
+    def test_scopes_include_playlists_and_old_token_forces_login(self):
+        self.assertIn("playlist-read-private", spotify.SCOPES)
+        with tempfile.TemporaryDirectory() as td:
+            a = spotify.SpotifyAuth("cid", Path(td) / "t.json")
+            a._save({"access_token": "OLD", "refresh_token": "R", "expires_in": 3600, "scope": "user-library-read"})
+            with mock.patch.object(a, "login", return_value={"access_token": "NEW"}) as m:
+                self.assertEqual(a.access_token(), "NEW")
+            m.assert_called_once()
+
+    def test_playlist_tracks_skips_episodes_locals_and_falls_back(self):
+        c = spotify.SpotifyClient("tok")
+        pages = {"items": [{"item": {"type": "track", "name": "a"}}, {"track": {"type": "track", "name": "b"}},
+                           {"item": {"type": "episode", "name": "pod"}}, {"item": {"type": "track", "is_local": True}},
+                           {"item": None}]}
+        calls = []
+
+        def fake(url, **kw):
+            calls.append(url)
+            if url.endswith("/items"):
+                raise spotify.HttpError(404, url)
+            return pages
+
+        with mock.patch.object(spotify, "get_json", fake):
+            got = c.playlist_tracks(self.PID)
+        self.assertEqual([t["name"] for t in got], ["a", "b"])
+        self.assertTrue(calls[0].endswith("/items") and calls[1].endswith("/tracks"))
+
+    def test_find_playlists_matches_all_same_named(self):
+        c = spotify.SpotifyClient("tok")
+        with mock.patch.object(c, "my_playlists", return_value=[{"id": "1", "name": "road trip"}, {"id": "2", "name": "Road Trip "},
+                                                               {"id": "3", "name": "other"}]):
+            self.assertEqual([p["id"] for p in c.find_playlists("ROAD TRIP")], ["1", "2"])
+
+    def test_command_with_playlist_names_dedupes_across_playlists(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            from sniper.config import Config
+            from sniper.db import Store
+            cfg = Config(spotify_client_id="cid", base_dir=td)
+            args = mock.Mock(min_liked=2, min_fraction=0.3, limit=50, add=False, no_browser=True, include_liked=False,
+                             playlist=["road trip"], output=str(td / "s.csv"))
+            with mock.patch.object(cli, "SpotifyAuth") as A, mock.patch.object(cli, "SpotifyClient") as C:
+                A.return_value.access_token.return_value = "tok"
+                C.return_value.find_playlists.return_value = [{"id": "1", "name": "road trip"}, {"id": "2", "name": "road trip"}]
+                C.return_value.playlist_tracks.return_value = TRACKS[:3]   # same songs in both playlists
+                C.return_value.top_artists.return_value = []
+                self.assertEqual(cli.cmd_spotify(cfg, Store(td / "d.db"), args), 0)
+                C.return_value.saved_tracks.assert_not_called()
+            keys = [w.key for w in load_wantlist(td / "s.csv")]
+            self.assertEqual(keys, ["fleetwood mac|rumours"])
+            self.assertIn("3 liked", (td / "s.csv").read_text())          # 3 distinct songs, not 6

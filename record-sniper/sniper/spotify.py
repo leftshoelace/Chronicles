@@ -1,7 +1,7 @@
 """Spotify: read your liked songs + top artists, work out which ALBUMS you love, suggest them as wants.
 
 Uses Spotify's official Web API with the PKCE login flow (no client secret needed, nothing is
-shared with anyone but Spotify). Read-only scopes: user-library-read, user-top-read.
+shared with anyone but Spotify). Read-only scopes: liked songs, top artists, and your playlists.
 
 One-time setup: create a free app at https://developer.spotify.com/dashboard and add this exact
 Redirect URI:  http://127.0.0.1:8888/callback   (Spotify requires 127.0.0.1, not "localhost").
@@ -27,7 +27,7 @@ from .models import WantItem
 AUTH_URL = "https://accounts.spotify.com/authorize"
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 API = "https://api.spotify.com/v1"
-SCOPES = "user-library-read user-top-read"
+SCOPES = "user-library-read user-top-read playlist-read-private playlist-read-collaborative"
 DEFAULT_REDIRECT = "http://127.0.0.1:8888/callback"
 
 
@@ -96,9 +96,10 @@ class SpotifyAuth:
         self.token_path = Path(token_path)
         self.redirect_uri = redirect_uri
 
-    def _save(self, tok: dict, old_refresh: str | None = None) -> dict:
+    def _save(self, tok: dict, old_refresh: str | None = None, old_scope: str | None = None) -> dict:
         tok = dict(tok)
         tok["refresh_token"] = tok.get("refresh_token") or old_refresh
+        tok["scope"] = tok.get("scope") or old_scope  # refresh responses may omit it
         tok["expires_at"] = time.time() + int(tok.get("expires_in", 3600))
         fd = os.open(self.token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
@@ -137,13 +138,15 @@ class SpotifyAuth:
                 tok = json.loads(self.token_path.read_text())
             except ValueError:
                 tok = None
+        if tok and not set(SCOPES.split()) <= set((tok.get("scope") or "").split()):
+            tok = None  # saved login lacks a permission we now need (e.g. playlists) -> log in again
         if tok and tok.get("expires_at", 0) > time.time() + 60:
             return tok["access_token"]
         if tok and tok.get("refresh_token"):
             try:
                 new = self._token_request({"grant_type": "refresh_token", "refresh_token": tok["refresh_token"],
                                            "client_id": self.client_id})
-                return self._save(new, tok["refresh_token"])["access_token"]
+                return self._save(new, tok["refresh_token"], tok.get("scope"))["access_token"]
             except HttpError:
                 pass  # refresh token revoked/expired → log in again
         return self.login(open_browser)["access_token"]
@@ -164,9 +167,42 @@ class SpotifyClient:
     def saved_tracks(self) -> list[dict]:
         return [i["track"] for i in self._pages(f"{API}/me/tracks", {"limit": 50}) if i.get("track")]
 
+    def my_playlists(self) -> list[dict]:
+        return [p for p in self._pages(f"{API}/me/playlists", {"limit": 50}) if p]
+
+    def find_playlists(self, name: str) -> list[dict]:
+        """Your playlists whose name matches (case-insensitive). More than one can match."""
+        want = name.strip().lower()
+        return [p for p in self.my_playlists() if (p.get("name") or "").strip().lower() == want]
+
+    def playlist_tracks(self, playlist_id: str) -> list[dict]:
+        try:
+            items = list(self._pages(f"{API}/playlists/{playlist_id}/items", {"limit": 50, "additional_types": "track"}))
+        except HttpError as e:
+            if e.status != 404:
+                raise
+            items = list(self._pages(f"{API}/playlists/{playlist_id}/tracks", {"limit": 50, "additional_types": "track"}))
+        out = []
+        for i in items:
+            t = i.get("item") or i.get("track")  # newer API calls it "item"
+            if t and t.get("type", "track") == "track" and not t.get("is_local"):
+                out.append(t)
+        return out
+
     def top_artists(self, time_range: str = "long_term") -> list[str]:
         data = get_json(f"{API}/me/top/artists", params={"limit": 50, "time_range": time_range}, headers=self.headers)
         return [a["name"] for a in data.get("items", [])]
+
+
+_PL_RE = re.compile(r"(?:playlist[/:])([A-Za-z0-9]{22})")
+
+
+def parse_playlist_ref(ref: str) -> str | None:
+    """Playlist id from a Spotify URL/URI/bare id, or None if it looks like a name."""
+    m = _PL_RE.search(ref)
+    if m:
+        return m.group(1)
+    return ref if re.fullmatch(r"[A-Za-z0-9]{22}", ref) else None
 
 
 # --- analysis ------------------------------------------------------------------------------

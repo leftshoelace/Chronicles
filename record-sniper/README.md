@@ -60,7 +60,13 @@ One-time setup (2 minutes, free):
 ```bash
 python -m sniper import-spotify            # log in, rank albums, save suggestions.csv for you to review
 python -m sniper import-spotify --add      # ...and add them straight to wantlist.csv
+
+# Use one or more of YOUR PLAYLISTS instead of Liked Songs (works fine with thousands of songs):
+python -m sniper import-spotify --playlist "road trip"
+python -m sniper import-spotify --playlist "road trip" --min-liked 4 --limit 100
 ```
+
+`--playlist` takes a name, a playlist URL or an id, and you can repeat it. A name matches **every** playlist of yours with that name, and a song in several playlists counts once. With big playlists, raise `--min-liked` so only albums you really play make the cut.
 
 - The first run opens a browser to log in. It's read-only (`user-library-read` and `user-top-read`). Your login is saved in `spotify_token.json`, readable only by you.
 - On a machine with no browser, use `--no-browser` and paste the redirected address back in when asked.

@@ -15,7 +15,7 @@ Add each one at **https://github.com/leftshoelace/chronicles/settings/secrets/ac
 |---|---|---|
 | `DISCOGS_TOKEN` | **Required** | Personal token from https://www.discogs.com/settings/developers → "Generate new token". Needed to price every record. |
 | `WANTLIST_CSV` | **Required** | The full contents of your `wantlist.csv` (see "Your wantlist" below). |
-| `NTFY_TOPIC` | One alert channel is **required** | A long, unguessable topic name you make up (like `grants-records-7f3k2x9q`). Install the free **ntfy** app and subscribe to that same name. Anyone who knows the name can read your alerts, so treat it like a password. |
+| `NTFY_TOPIC` | One alert channel is **required** | A long, unguessable topic name you make up (like `my-records-7f3k2x9q`). Install the free **ntfy** app and subscribe to that same name. Anyone who knows the name can read your alerts, so treat it like a password. |
 | `DISCORD_WEBHOOK` | Optional alternative | A Discord channel's webhook URL (Channel settings → Integrations → Webhooks). |
 | `SMTP_PASSWORD` | Optional alternative | The app password for email alerts. Also add the `[notify.email]` block to `SNIPER_CONFIG`. |
 | `EBAY_CLIENT_ID` | Strongly recommended | **App ID** (Production) from https://developer.ebay.com/my/keys |
