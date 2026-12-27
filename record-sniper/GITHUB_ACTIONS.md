@@ -60,6 +60,8 @@ You can set the others the same way, for example `gh secret set DISCOGS_TOKEN --
 
 ## Turn it on
 
+The 30-minute schedule is **off by default**, so half-finished setup can't spam you with failure emails. Manual runs always work. When your secrets are in and `check-keys` and `test-notify` both pass, turn the schedule on by creating a repository **variable** (not a secret) at Settings → Secrets and variables → Actions → **Variables** → New repository variable: name `SNIPER_ENABLED`, value `true`.
+
 1. **Merge this branch into `main`.** GitHub only runs scheduled jobs from the default branch.
 2. Add the secrets above.
 3. Open the repo's **Actions** tab → **Record Sniper** → **Run workflow** → leave `test-notify` selected → **Run**. Your phone should buzz within a minute. If it's red, the log says which secret is wrong.

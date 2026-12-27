@@ -22,6 +22,9 @@ concurrency:
 
 jobs:
   scan:
+    # Scheduled runs stay OFF until you create the repo variable SNIPER_ENABLED = true
+    # (Settings > Secrets and variables > Actions > Variables). Manual runs always work.
+    if: github.event_name != 'schedule' || vars.SNIPER_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
