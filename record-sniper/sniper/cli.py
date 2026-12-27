@@ -12,6 +12,7 @@ from .config import Config, load_config
 from .db import Store
 from .guide import build_guide
 from .matching import is_match
+from .http import safe_error
 from .models import Deal, Listing, WantItem
 from .notify import Notifier
 from .scoring import buy_under, evaluate
@@ -21,22 +22,35 @@ from .sources.discogs import DiscogsClient, PriceGuide
 from .wantlist import load_wantlist, write_wantlist
 
 
+class ScanFailed(Exception):
+    """The scan couldn't do its job (bad keys, every source down, alerts undeliverable). Exits non-zero so a
+    scheduled run turns red and GitHub emails you instead of failing silently."""
+
+
 def scan(cfg: Config, store: Store, dry_run: bool = False, only: str | None = None) -> list[Deal]:
     wants = load_wantlist(cfg.path(cfg.wantlist))
     if only:
         wants = [w for w in wants if only.lower() in w.label.lower()]
+    if cfg.quiet and not cfg.discogs_token:
+        raise ScanFailed("DISCOGS_TOKEN is not set, so fair values can't be looked up")
     guide = PriceGuide(cfg, store)
     sources = build_sources(cfg, guide)
-    print(f"[{datetime.now():%H:%M}] scanning {len(wants)} records across {', '.join(s.name for s in sources) or 'no sources'}")
+    if not sources:
+        raise ScanFailed("no sources configured (add Discogs/eBay keys or shops)")
+    print(f"[{datetime.now():%H:%M}] scanning {len(wants)} records across {', '.join(s.name for s in sources)}")
+    attempts = failures = 0
 
     found: dict[str, Deal] = {}
     for want in wants:
         ref = guide.reference(want)
         for src in sources:
+            attempts += 1
             try:
                 listings: list[Listing] = src.search(want, ref)
             except Exception as e:  # one broken source shouldn't stop the scan
-                print(f"  ! {src.name} failed for {want.label}: {e}")
+                failures += 1
+                who = "a record" if cfg.quiet else want.label
+                print(f"  ! {src.name} failed for {who}: {safe_error(e) if cfg.quiet else e}")
                 continue
             for l in listings:
                 if not l.exact and not is_match(want, l.title, cfg.match_threshold, extra_text=l.condition):
@@ -45,15 +59,38 @@ def scan(cfg: Config, store: Store, dry_run: bool = False, only: str | None = No
                 if deal and (l.key not in found or deal.score > found[l.key].score):
                     found[l.key] = deal
 
+    if wants and guide.lookups and guide.failures == guide.lookups:
+        raise ScanFailed("every Discogs lookup failed - check DISCOGS_TOKEN")
+    if attempts and failures == attempts:
+        raise ScanFailed("every source failed - check your keys and network")
+
     deals = sorted(found.values(), key=lambda d: (d.listing.local, d.score), reverse=True)
     fresh = [d for d in deals if dry_run or store.should_alert(d.listing.key, d.total, cfg.realert_drop_pct)]
     fresh = fresh[: cfg.max_alerts_per_scan]
-    Notifier(cfg, dry_run=dry_run).send(fresh)
+    notifier = Notifier(cfg, dry_run=dry_run)
+    if fresh and not dry_run and cfg.quiet and not notifier.has_remote_channel():
+        raise ScanFailed("deals found but no alert channel is configured (set NTFY_TOPIC, DISCORD_WEBHOOK or email)")
+    notifier.send(fresh)
+    if fresh and not dry_run and (cfg.quiet or notifier.has_remote_channel()) and not notifier.delivered:
+        # Don't record these as alerted: try again next run rather than lose the deal.
+        raise ScanFailed("deals found but no alert could be delivered")
     if not dry_run:
         for d in fresh:
             store.record_alert(d)
     print(f"  {len(deals)} deal(s) found, {len(fresh)} new alert(s)")
+    if failures:
+        print(f"  ({failures} of {attempts} source searches failed)")
     return fresh
+
+
+def cmd_test_notify(cfg: Config) -> int:
+    n = Notifier(cfg)
+    if not n.has_remote_channel():
+        print("No alert channel configured (set NTFY_TOPIC, DISCORD_WEBHOOK, or [notify.email]).")
+        return 1
+    n.send_test()
+    print("delivered via: " + (", ".join(n.delivered) or "nothing"))
+    return 0 if n.delivered and not n.errors else 1
 
 
 def cmd_check(cfg: Config, store: Store, args) -> int:
@@ -166,6 +203,7 @@ def _safe_wantlist(cfg: Config) -> list[WantItem]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="sniper", description="Find records on your wantlist selling below value.")
     ap.add_argument("-c", "--config", default="config.toml")
+    ap.add_argument("-q", "--quiet", action="store_true", help="don't log records, prices, places or URLs")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("scan", help="search every source once and alert on deals")
@@ -197,13 +235,18 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--no-browser", action="store_true", help="print the login URL instead of opening a browser")
     sp.add_argument("-o", "--output", default="suggestions.csv")
 
+    sub.add_parser("test-notify", help="send a test alert through every configured channel")
+
     d = sub.add_parser("deals", help="show recent alerts")
     d.add_argument("--limit", type=int, default=30)
 
     args = ap.parse_args(argv)
     cfg = load_config(args.config) if Path(args.config).exists() or args.config != "config.toml" else Config()
+    cfg.quiet = cfg.quiet or args.quiet
     store = Store(cfg.path(cfg.db_path))
     try:
+        if args.cmd == "test-notify":
+            return cmd_test_notify(cfg)
         if args.cmd == "scan":
             scan(cfg, store, dry_run=args.dry_run, only=args.only)
         elif args.cmd == "watch":
@@ -223,6 +266,9 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_spotify(cfg, store, args)
         elif args.cmd == "deals":
             return cmd_deals(cfg, store, args)
+    except ScanFailed as e:
+        print(f"::error::Record Sniper scan failed: {e}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         return 130
     finally:

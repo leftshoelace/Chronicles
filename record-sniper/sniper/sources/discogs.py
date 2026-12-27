@@ -9,7 +9,7 @@ import time
 
 from ..config import Config
 from ..db import Store
-from ..http import HttpError, get_json
+from ..http import HttpError, get_json, safe_error
 from ..models import Listing, Reference, WantItem
 
 API = "https://api.discogs.com"
@@ -80,6 +80,13 @@ class PriceGuide:
         self.cfg = cfg
         self.store = store
         self.client = client or DiscogsClient(cfg.discogs_token)
+        self.lookups = 0   # how many price lookups were attempted
+        self.failures = 0  # ...and how many errored (so a bad token can't fail silently)
+
+    def _say(self, what: str, want: WantItem, e: Exception) -> None:
+        self.failures += 1
+        who = "a record" if self.cfg.quiet else want.label
+        print(f"  ! Discogs {what} failed for {who}: {safe_error(e) if self.cfg.quiet else e}")
 
     def release_id(self, want: WantItem) -> int | None:
         if want.discogs_id:
@@ -103,10 +110,11 @@ class PriceGuide:
 
     def reference(self, want: WantItem) -> Reference | None:
         rid = None
+        self.lookups += 1
         try:
             rid = self.release_id(want)
         except HttpError as e:
-            print(f"  ! Discogs search failed for {want.label}: {e}")
+            self._say("search", want, e)
         if want.fair_value:
             return Reference(value=want.fair_value, basis="your fair value", release_id=rid)
         if not rid:
@@ -114,7 +122,7 @@ class PriceGuide:
         try:
             m = self._market(rid)
         except HttpError as e:
-            print(f"  ! Discogs price lookup failed for {want.label}: {e}")
+            self._say("price lookup", want, e)
             return None
         stats, sugg = m.get("stats") or {}, m.get("suggestions") or {}
         lowest = (stats.get("lowest_price") or {}).get("value")

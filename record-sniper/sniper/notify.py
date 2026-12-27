@@ -6,8 +6,8 @@ import ssl
 from email.message import EmailMessage
 
 from .config import Config
-from .http import HttpError, request
-from .models import Deal
+from .http import HttpError, request, safe_error
+from .models import Deal, Listing, WantItem
 
 
 def format_deal(d: Deal) -> tuple[str, str]:
@@ -37,13 +37,19 @@ class Notifier:
     def __init__(self, cfg: Config, dry_run: bool = False):
         self.cfg = cfg
         self.dry_run = dry_run
+        self.delivered: list[str] = []  # channels that accepted a message
+        self.errors: list[str] = []
+
+    def has_remote_channel(self) -> bool:
+        e = self.cfg.email
+        return bool(self.cfg.ntfy_topic or self.cfg.discord_webhook or (e and e.get("to") and e.get("smtp_host")))
 
     def send(self, deals: list[Deal]) -> None:
         if not deals:
             return
         for d in deals:
             title, body = format_deal(d)
-            if self.cfg.notify_console or self.dry_run:
+            if (self.cfg.notify_console and not self.cfg.quiet) or self.dry_run:
                 print(f"\n{title}\n{body}")
             if self.dry_run:
                 continue
@@ -52,15 +58,26 @@ class Notifier:
         if not self.dry_run:
             self._try(self._email, deals)
 
+    def send_test(self) -> None:
+        """Push a harmless test message through every configured channel."""
+        want = WantItem("Record Sniper", "Test alert")
+        listing = Listing(source="test", source_id="test", title="Notifications are working",
+                          url="https://github.com", price=1.0, currency=self.cfg.currency)
+        self.send([Deal(want=want, listing=listing, total=1.0, shipping_assumed=False, reference=None,
+                        tier="DEAL", score=1.0, reasons=["this is only a test"], flip_profit=None)])
+
     def _try(self, fn, *args) -> None:
+        name = fn.__name__.strip("_")
         try:
-            fn(*args)
+            if fn(*args):
+                self.delivered.append(name)
         except (HttpError, OSError, smtplib.SMTPException) as e:
-            print(f"  ! notification via {fn.__name__.strip('_')} failed: {e}")
+            self.errors.append(name)
+            print(f"  ! notification via {name} failed: {safe_error(e)}")  # never print URLs: they hold secrets
 
     def _ntfy(self, d: Deal, title: str, body: str) -> None:
         if not self.cfg.ntfy_topic:
-            return
+            return False
         ascii_title = title.encode("ascii", "ignore").decode().strip()  # HTTP headers must be latin-1
         tags = ["fire" if d.tier == "STEAL" else "moneybag"] + (["round_pushpin"] if d.listing.local else [])
         request(
@@ -73,16 +90,18 @@ class Notifier:
                 "Content-Type": "text/plain; charset=utf-8",
             },
         )
+        return True
 
     def _discord(self, d: Deal, title: str, body: str) -> None:
         if not self.cfg.discord_webhook:
-            return
+            return False
         request(self.cfg.discord_webhook, method="POST", data={"content": f"**{title}**\n{body}"[:1990]})
+        return True
 
     def _email(self, deals: list[Deal]) -> None:
         e = self.cfg.email
         if not e or not e.get("to") or not e.get("smtp_host"):
-            return
+            return False
         msg = EmailMessage()
         steals = sum(d.tier == "STEAL" for d in deals)
         msg["Subject"] = f"Record Sniper: {len(deals)} deal(s)" + (f", {steals} steal(s)" if steals else "")
@@ -100,3 +119,4 @@ class Notifier:
             if e.get("username"):
                 server.login(e["username"], e.get("password", ""))
             server.send_message(msg)
+        return True

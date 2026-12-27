@@ -57,6 +57,9 @@ class Config:
     facebook_city: str = ""
     craigslist_site: str = ""
 
+    # Quiet mode (GitHub Actions on a public repo): never log records, prices, places or URLs.
+    quiet: bool = False
+
     base_dir: Path = Path(".")
 
     def path(self, p: str) -> Path:
@@ -118,12 +121,13 @@ def load_config(path: str | Path | None) -> Config:
 
     # Secrets from the environment win, so you never have to commit them.
     env = os.environ
-    cfg.discogs_token = env.get("DISCOGS_TOKEN", cfg.discogs_token)
-    cfg.ebay_client_id = env.get("EBAY_CLIENT_ID", cfg.ebay_client_id)
-    cfg.ebay_client_secret = env.get("EBAY_CLIENT_SECRET", cfg.ebay_client_secret)
-    cfg.spotify_client_id = env.get("SPOTIFY_CLIENT_ID", cfg.spotify_client_id)
-    cfg.ntfy_topic = env.get("NTFY_TOPIC", cfg.ntfy_topic)
-    cfg.discord_webhook = env.get("DISCORD_WEBHOOK", cfg.discord_webhook)
+    cfg.quiet = env.get("SNIPER_QUIET", "").lower() in ("1", "true", "yes")
+    cfg.discogs_token = env.get("DISCOGS_TOKEN") or cfg.discogs_token
+    cfg.ebay_client_id = env.get("EBAY_CLIENT_ID") or cfg.ebay_client_id
+    cfg.ebay_client_secret = env.get("EBAY_CLIENT_SECRET") or cfg.ebay_client_secret
+    cfg.spotify_client_id = env.get("SPOTIFY_CLIENT_ID") or cfg.spotify_client_id
+    cfg.ntfy_topic = env.get("NTFY_TOPIC") or cfg.ntfy_topic
+    cfg.discord_webhook = env.get("DISCORD_WEBHOOK") or cfg.discord_webhook
     if env.get("SMTP_PASSWORD"):
         cfg.email = {**cfg.email, "password": env["SMTP_PASSWORD"]}
     return cfg

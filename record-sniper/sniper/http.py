@@ -54,3 +54,10 @@ def request(url: str, method: str = "GET", params: dict | None = None, headers: 
 
 def get_json(url: str, **kw):
     return json.loads(request(url, **kw) or b"null")
+
+
+def safe_error(e: BaseException) -> str:
+    """Error text that never contains a URL (URLs can embed secrets like webhook tokens or ntfy topics)."""
+    if isinstance(e, HttpError):
+        return f"HTTP {e.status}" if e.status else "network error"
+    return type(e).__name__

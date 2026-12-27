@@ -74,12 +74,15 @@ python -m sniper scan --dry-run          # see what it finds, no alerts sent
 python -m sniper scan                    # search once, send alerts
 python -m sniper watch --every 30        # run forever, every 30 min
 python -m sniper deals                   # what you've been alerted about
+python -m sniper test-notify             # send a test alert to your phone / Discord / email
 python -m sniper guide                   # build guide.html (see below)
 python -m sniper check "Fleetwood Mac" "Rumours" 8          # is $8 in person a deal?
 python -m sniper check "Radiohead" "OK Computer" 30 --shipping 6
 ```
 
-To run it automatically, either keep `watch` running on an always-on machine, or add a cron job:
+**Hands-free on GitHub (no computer needed):** see [GITHUB_ACTIONS.md](GITHUB_ACTIONS.md) for the workflow, the exact secrets to create, and where to add them.
+
+To run it on your own machine instead, either keep `watch` running on an always-on machine, or add a cron job:
 
 ```bash
 */30 * * * * cd /path/to/record-sniper && python3 -m sniper scan >> sniper.log 2>&1
