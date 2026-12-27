@@ -1,0 +1,86 @@
+name: Record Sniper
+
+# Checks your wantlist for cheap records every 30 minutes and pushes alerts to your phone.
+# Setup: record-sniper/GITHUB_ACTIONS.md. Scheduled workflows only run from the default branch (main).
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "What to run"
+        type: choice
+        options: [check-keys, test-notify, scan]
+        default: check-keys
+
+permissions:
+  contents: read
+
+concurrency:
+  group: record-sniper
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    # Scheduled runs stay OFF until you create the repo variable SNIPER_ENABLED = true
+    # (Settings > Secrets and variables > Actions > Variables). Manual runs always work.
+    if: github.event_name != 'schedule' || vars.SNIPER_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: record-sniper
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The runner starts empty every time. This remembers which deals you've already been told about.
+      - name: Restore alert history
+        uses: actions/cache/restore@v4
+        with:
+          path: record-sniper/sniper.db
+          key: sniper-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: sniper-state-
+
+      # This repo is public, so the wantlist and settings live in encrypted secrets, never in the repo.
+      - name: Write config and wantlist from secrets
+        env:
+          SNIPER_CONFIG: ${{ secrets.SNIPER_CONFIG }}
+          WANTLIST_CSV: ${{ secrets.WANTLIST_CSV }}
+          ACTION: ${{ github.event.inputs.action || 'scan' }}
+        run: |
+          if [ -n "$SNIPER_CONFIG" ]; then
+            printf '%s\n' "$SNIPER_CONFIG" > config.toml
+          else
+            echo "::warning::SNIPER_CONFIG secret not set; using defaults (no home zip, no local shops)"
+            cp config.example.toml config.toml
+          fi
+          if [ "$ACTION" = "scan" ]; then
+            if [ -z "$WANTLIST_CSV" ]; then
+              echo "::error::The WANTLIST_CSV secret is not set (repo Settings > Secrets and variables > Actions)"
+              exit 1
+            fi
+            printf '%s\n' "$WANTLIST_CSV" > wantlist.csv
+          fi
+
+      - name: Run
+        env:
+          SNIPER_QUIET: "1" # public logs: never print records, prices, places or URLs
+          ACTION: ${{ github.event.inputs.action || 'scan' }}
+          DISCOGS_TOKEN: ${{ secrets.DISCOGS_TOKEN }}
+          EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
+          EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+        run: python -m sniper -c config.toml "$ACTION"
+
+      - name: Save alert history
+        if: always() && hashFiles('record-sniper/sniper.db') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: record-sniper/sniper.db
+          key: sniper-state-${{ github.run_id }}-${{ github.run_attempt }}
