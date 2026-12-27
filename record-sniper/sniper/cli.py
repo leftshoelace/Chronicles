@@ -12,13 +12,14 @@ from .config import Config, load_config
 from .db import Store
 from .guide import build_guide
 from .matching import is_match
-from .http import safe_error
+from .http import HttpError, safe_error
 from .models import Deal, Listing, WantItem
 from .notify import Notifier
 from .scoring import buy_under, evaluate
 from .spotify import SpotifyAuth, SpotifyClient, analyze, parse_playlist_ref, to_wants
 from .sources import build_sources
 from .sources.discogs import DiscogsClient, PriceGuide
+from .sources.ebay import EbaySource
 from .wantlist import load_wantlist, write_wantlist
 
 
@@ -81,6 +82,36 @@ def scan(cfg: Config, store: Store, dry_run: bool = False, only: str | None = No
     if failures:
         print(f"  ({failures} of {attempts} source searches failed)")
     return fresh
+
+
+def cmd_check_keys(cfg: Config) -> int:
+    """Test each credential against the real service. Prints OK/FAILED, never a secret."""
+    ok = True
+    if not cfg.discogs_token:
+        print("Discogs: MISSING - DISCOGS_TOKEN is not set")
+        ok = False
+    else:
+        try:
+            ident = DiscogsClient(cfg.discogs_token).get("/oauth/identity") or {}
+            who = "" if cfg.quiet else f" (logged in as {ident.get('username', '?')})"
+            print(f"Discogs: OK{who}" if ident.get("username") else "Discogs: FAILED - answered, but not as a logged-in user (token wrong?)")
+            ok &= bool(ident.get("username"))
+        except HttpError as e:
+            hint = " - token rejected, regenerate it" if e.status == 401 else ""
+            print(f"Discogs: FAILED ({safe_error(e)}){hint}")
+            ok = False
+    if cfg.ebay_client_id and cfg.ebay_client_secret:
+        try:
+            EbaySource(cfg)._auth()
+            print("eBay: OK")
+        except HttpError as e:
+            print(f"eBay: FAILED ({safe_error(e)}) - check App ID / Cert ID are the Production pair")
+            ok = False
+    else:
+        print("eBay: not set yet (skipped)")
+    n = Notifier(cfg)
+    print("Alerts: " + ("a channel is configured (run test-notify to try it)" if n.has_remote_channel() else "no channel set yet (NTFY_TOPIC / DISCORD_WEBHOOK)"))
+    return 0 if ok else 1
 
 
 def cmd_test_notify(cfg: Config) -> int:
@@ -252,6 +283,7 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--no-browser", action="store_true", help="print the login URL instead of opening a browser")
     sp.add_argument("-o", "--output", default="suggestions.csv")
 
+    sub.add_parser("check-keys", help="test your Discogs / eBay keys and report OK or FAILED")
     sub.add_parser("test-notify", help="send a test alert through every configured channel")
 
     d = sub.add_parser("deals", help="show recent alerts")
@@ -262,6 +294,8 @@ def main(argv: list[str] | None = None) -> int:
     cfg.quiet = cfg.quiet or args.quiet
     store = Store(cfg.path(cfg.db_path))
     try:
+        if args.cmd == "check-keys":
+            return cmd_check_keys(cfg)
         if args.cmd == "test-notify":
             return cmd_test_notify(cfg)
         if args.cmd == "scan":

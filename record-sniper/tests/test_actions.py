@@ -137,3 +137,38 @@ class EnvOverrides(unittest.TestCase):
                 c = load_config(p)
             self.assertEqual(c.ntfy_topic, "from-env")
             self.assertTrue(c.quiet)
+
+
+class CheckKeys(unittest.TestCase):
+    def run_check(self, cfg, **patches):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(cli.DiscogsClient, "get", **patches):
+            rc = cli.cmd_check_keys(cfg)
+        return rc, out.getvalue()
+
+    def test_good_discogs_token_quiet_hides_username(self):
+        rc, out = self.run_check(Config(discogs_token="t", quiet=True), return_value={"username": "someone"})
+        self.assertEqual(rc, 0)
+        self.assertIn("Discogs: OK", out)
+        self.assertNotIn("someone", out)
+        self.assertIn("eBay: not set yet", out)
+
+    def test_bad_token(self):
+        rc, out = self.run_check(Config(discogs_token="bad"), side_effect=HttpError(401, "https://x/?t=SECRET"))
+        self.assertEqual(rc, 1)
+        self.assertIn("rejected", out)
+        self.assertNotIn("SECRET", out)
+
+    def test_missing_token(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.cmd_check_keys(Config())
+        self.assertEqual(rc, 1)
+        self.assertIn("MISSING", buf.getvalue())
+
+    def test_ebay_checked_when_set(self):
+        cfg = Config(discogs_token="t", ebay_client_id="a", ebay_client_secret="b")
+        with mock.patch.object(cli.EbaySource, "_auth", side_effect=HttpError(401, "u")):
+            rc, out = self.run_check(cfg, return_value={"username": "u"})
+        self.assertEqual(rc, 1)
+        self.assertIn("eBay: FAILED (HTTP 401)", out)

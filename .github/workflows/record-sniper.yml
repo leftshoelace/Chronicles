@@ -10,8 +10,8 @@ on:
       action:
         description: "What to run"
         type: choice
-        options: [scan, test-notify]
-        default: test-notify
+        options: [check-keys, test-notify, scan]
+        default: check-keys
 
 permissions:
   contents: read
