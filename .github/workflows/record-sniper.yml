@@ -26,7 +26,7 @@ jobs:
     # (Settings > Secrets and variables > Actions > Variables). Manual runs always work.
     if: github.event_name != 'schedule' || vars.SNIPER_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60 # the first scan of a big wantlist is slow (Discogs rate limit)
     defaults:
       run:
         working-directory: record-sniper
