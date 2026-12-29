@@ -20,13 +20,22 @@ def hours_until(iso: str | None, now: datetime | None = None) -> float | None:
     return (end - now).total_seconds() / 3600
 
 
+def ratios(want: WantItem, cfg: Config) -> tuple[float, float]:
+    """(deal, steal) share-of-fair-value thresholds for this record's tier."""
+    if want.tier == 1:
+        return cfg.tier1_deal_ratio, cfg.tier1_steal_ratio
+    if want.tier == 2:
+        return cfg.tier2_deal_ratio, cfg.tier2_steal_ratio
+    return cfg.deal_ratio, cfg.steal_ratio
+
+
 def buy_under(want: WantItem, ref: Reference | None, cfg: Config) -> float | None:
     """The price at which this record becomes worth grabbing."""
     caps = []
     if want.max_price is not None:
         caps.append(want.max_price)
     if ref is not None:
-        caps.append(ref.value * cfg.deal_ratio)
+        caps.append(ref.value * ratios(want, cfg)[0])
     return max(caps) if caps else None
 
 
@@ -68,10 +77,11 @@ def evaluate(want: WantItem, listing: Listing, ref: Reference | None, cfg: Confi
 
     if ref is not None and ref.value > 0:
         ratio = total / ref.value
-        if ratio <= cfg.deal_ratio:
+        deal_at, steal_at = ratios(want, cfg)
+        if ratio <= deal_at:
             reasons.append(f"{(1 - ratio) * 100:.0f}% below fair value ${ref.value:.2f} ({ref.basis})")
             scores.append(min(1.0, 1 - ratio))
-            steal |= ratio <= cfg.steal_ratio
+            steal |= ratio <= steal_at
 
     profit = flip_profit(total, ref, cfg)
     if profit is not None and profit >= cfg.min_flip_profit:

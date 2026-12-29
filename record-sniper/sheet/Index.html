@@ -1,0 +1,170 @@
+<!doctype html>
+<html>
+<head>
+<base target="_blank">
+<style>
+:root{--bg:#faf8f4;--card:#fff;--fg:#1c1a17;--mut:#6d675e;--line:#e5e0d7;--acc:#0e7a49;--hot:#c2410c}
+@media (prefers-color-scheme:dark){:root{--bg:#141311;--card:#1e1c19;--fg:#ece8e0;--mut:#9b958a;--line:#322f2a;--acc:#4cc48a;--hot:#fb923c}}
+*{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:0 16px 40px}
+header{position:sticky;top:0;background:var(--bg);padding:12px 0 8px;z-index:2}
+h1{font-size:20px;margin:0 0 8px}
+nav,.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+button,select,input,textarea{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+button{cursor:pointer} button.on{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.wide{width:100%}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:8px}
+.top{display:flex;justify-content:space-between;gap:12px}
+.name{font-weight:600} .mut{color:var(--mut);font-size:13px}
+.price{text-align:right;white-space:nowrap;font-size:18px;font-weight:700}
+.good{color:var(--acc)} .hot{color:var(--hot)}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:13px}
+.row select,.row input,.row button,.row a{padding:4px 8px;font-size:13px}
+.row input{width:90px}
+a{color:var(--acc)}
+#msg{color:var(--hot);min-height:18px;font-size:13px}
+textarea{width:100%;min-height:140px}
+label{display:block;margin:10px 0 4px}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Record Sniper</h1>
+  <nav id="tabs">
+    <button data-tab="want" class="on">Wantlist</button>
+    <button data-tab="deals">Deals</button>
+    <button data-tab="add">Add</button>
+    <button data-tab="owned">Owned</button>
+  </nav>
+  <div id="filters">
+    <input id="q" class="wide" placeholder="Search artist or album">
+    <div class="chips" id="tiers" style="margin-top:8px">
+      <button data-tier="all" class="on">All</button>
+      <button data-tier="1">Tier 1</button>
+      <button data-tier="2">Tier 2</button>
+      <button data-tier="">Rest</button>
+      <select id="sort"><option value="tier">By tier</option><option value="deal">Best value first</option><option value="price">Cheapest first</option></select>
+    </div>
+  </div>
+  <div id="msg">Loading…</div>
+</header>
+<div id="list"></div>
+</main>
+<script>
+var KEY = <?!= JSON.stringify(key) ?>;
+var data = {wants: [], deals: []}, tab = 'want', tier = 'all';
+
+function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+function money(v) { return v === '' || isNaN(v) ? '' : '$' + Number(v).toFixed(2); }
+function link(url, text) { var a = el('a', '', text); if (/^https?:\/\//.test(url)) a.href = url; return a; }
+function say(t) { document.getElementById('msg').textContent = t || ''; }
+function run(fn) {
+  var args = Array.prototype.slice.call(arguments, 1);
+  return new Promise(function (ok, no) {
+    var r = google.script.run.withSuccessHandler(ok).withFailureHandler(function (e) { say(e.message); no(e); });
+    r[fn].apply(r, [KEY].concat(args));
+  });
+}
+function load() { return run('getData').then(function (d) { data = d; say(''); render(); }); }
+function save(w, change) {
+  say('Saving…');
+  var body = {artist: w.artist, title: w.title};
+  Object.keys(change).forEach(function (k) { body[k] = change[k]; w[k] = String(change[k]); });
+  run('saveWant', body).then(function () { say(''); render(); });
+}
+function ratio(w) { return w.best_price !== '' && Number(w.vg_value) > 0 ? Number(w.best_price) / Number(w.vg_value) : 99; }
+
+function wantCard(w) {
+  var c = el('div', 'card'), top = el('div', 'top'), left = el('div'), right = el('div', 'price');
+  left.appendChild(el('div', 'name', w.title));
+  left.appendChild(el('div', 'mut', w.artist + (w.tier ? '  ·  Tier ' + w.tier : '')));
+  var r = ratio(w);
+  if (w.best_price !== '') {
+    right.appendChild(el('div', r <= 0.5 ? 'hot' : r <= 0.75 ? 'good' : '', money(w.best_price)));
+    if (w.vg_value !== '') right.appendChild(el('div', 'mut', 'VG+ ' + money(w.vg_value)));
+  } else right.appendChild(el('div', 'mut', w.checked_at ? 'none listed' : 'not checked yet'));
+  top.appendChild(left); top.appendChild(right); c.appendChild(top);
+  var row = el('div', 'row');
+  if (w.best_url) row.appendChild(link(w.best_url, 'See listings'));
+  var sel = el('select');
+  [['1', 'Tier 1'], ['2', 'Tier 2'], ['', 'Rest']].forEach(function (o) { var p = el('option', '', o[1]); p.value = o[0]; sel.appendChild(p); });
+  sel.value = w.tier; sel.onchange = function () { save(w, {tier: sel.value}); };
+  var max = el('input'); max.type = 'number'; max.placeholder = 'Max $'; max.value = w.max_price;
+  max.onchange = function () { save(w, {max_price: max.value}); };
+  var own = el('button', '', w.status === 'owned' ? 'Want again' : 'I own it');
+  own.onclick = function () { save(w, {status: w.status === 'owned' ? 'want' : 'owned'}); };
+  row.appendChild(sel); row.appendChild(max); row.appendChild(own); c.appendChild(row);
+  return c;
+}
+
+function dealCard(d) {
+  var c = el('div', 'card'), top = el('div', 'top'), left = el('div');
+  left.appendChild(el('div', 'name', d.title));
+  left.appendChild(el('div', 'mut', d.artist + '  ·  ' + d.source + (d.local === 'true' ? '  ·  LOCAL' : '')));
+  var right = el('div', 'price');
+  right.appendChild(el('div', d.kind === 'STEAL' ? 'hot' : 'good', money(d.total)));
+  right.appendChild(el('div', 'mut', d.kind + ' ' + String(d.found_at).slice(0, 10)));
+  top.appendChild(left); top.appendChild(right); c.appendChild(top);
+  if (d.why) c.appendChild(el('div', 'mut', d.why));
+  var row = el('div', 'row'); row.appendChild(link(d.url, 'Open listing')); c.appendChild(row);
+  return c;
+}
+
+function addForm(list) {
+  var c = el('div', 'card');
+  function field(label, node) { c.appendChild(el('label', '', label)); node.className = 'wide'; c.appendChild(node); return node; }
+  var artist = field('Artist', el('input')), title = field('Album', el('input'));
+  var sel = field('Tier', el('select'));
+  [['1', 'Tier 1'], ['2', 'Tier 2'], ['', 'Rest']].forEach(function (o) { var p = el('option', '', o[1]); p.value = o[0]; sel.appendChild(p); });
+  var max = field('Most you would pay (optional)', el('input')); max.type = 'number';
+  var add = el('button', 'on', 'Add to wantlist'); add.style.marginTop = '12px';
+  add.onclick = function () {
+    say('Saving…');
+    run('saveWant', {artist: artist.value, title: title.value, tier: sel.value, max_price: max.value, status: 'want'})
+      .then(function () { var n = title.value; artist.value = title.value = max.value = ''; return load().then(function () { say('Added ' + n); }); });
+  };
+  c.appendChild(add); list.appendChild(c);
+  var imp = el('div', 'card');
+  imp.appendChild(el('div', 'name', 'Import your whole list'));
+  imp.appendChild(el('div', 'mut', 'Paste the text of full_wantlist.csv. Albums already here are skipped.'));
+  var box = el('textarea'); imp.appendChild(box);
+  var go = el('button', '', 'Import'); go.onclick = function () {
+    say('Importing…');
+    run('importCsv', box.value).then(function (n) { box.value = ''; return load().then(function () { say('Imported ' + n + ' albums'); }); });
+  };
+  imp.appendChild(go); list.appendChild(imp);
+}
+
+function render() {
+  var list = document.getElementById('list'); list.textContent = '';
+  document.getElementById('filters').style.display = (tab === 'want' || tab === 'owned') ? '' : 'none';
+  if (tab === 'add') return addForm(list);
+  if (tab === 'deals') {
+    if (!data.deals.length) list.appendChild(el('div', 'card mut', 'No deals flagged yet.'));
+    return data.deals.forEach(function (d) { list.appendChild(dealCard(d)); });
+  }
+  var q = document.getElementById('q').value.toLowerCase(), sort = document.getElementById('sort').value;
+  var rows = data.wants.filter(function (w) {
+    return w.artist && (w.status === 'owned') === (tab === 'owned') && (tier === 'all' || w.tier === tier) &&
+      (w.artist + ' ' + w.title).toLowerCase().indexOf(q) >= 0;
+  });
+  rows.sort(function (a, b) {
+    if (sort === 'deal') return ratio(a) - ratio(b);
+    if (sort === 'price') return (a.best_price === '' ? 1e9 : +a.best_price) - (b.best_price === '' ? 1e9 : +b.best_price);
+    return (a.tier || '9').localeCompare(b.tier || '9') || a.artist.localeCompare(b.artist);
+  });
+  list.appendChild(el('div', 'mut', rows.length + ' albums'));
+  rows.forEach(function (w) { list.appendChild(wantCard(w)); });
+}
+
+document.getElementById('tabs').onclick = function (e) { var b = e.target.dataset.tab; if (!b) return; tab = b;
+  this.querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x.dataset.tab === b); }); render(); };
+document.getElementById('tiers').onclick = function (e) { if (e.target.dataset.tier === undefined) return; tier = e.target.dataset.tier;
+  this.querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x.dataset.tier === tier); }); render(); };
+document.getElementById('q').oninput = render;
+document.getElementById('sort').onchange = render;
+load();
+</script>
+</body>
+</html>

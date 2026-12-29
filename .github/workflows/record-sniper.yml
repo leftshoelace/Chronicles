@@ -50,6 +50,7 @@ jobs:
         env:
           SNIPER_CONFIG: ${{ secrets.SNIPER_CONFIG }}
           WANTLIST_CSV: ${{ secrets.WANTLIST_CSV }}
+          SHEET_URL: ${{ secrets.SHEET_URL }}
           ACTION: ${{ github.event.inputs.action || 'scan' }}
         run: |
           if [ -n "$SNIPER_CONFIG" ]; then
@@ -58,7 +59,7 @@ jobs:
             echo "::warning::SNIPER_CONFIG secret not set; using defaults (no home zip, no local shops)"
             cp config.example.toml config.toml
           fi
-          if [ "$ACTION" = "scan" ]; then
+          if [ "$ACTION" = "scan" ] && [ -z "$SHEET_URL" ]; then
             if [ -z "$WANTLIST_CSV" ]; then
               echo "::error::The WANTLIST_CSV secret is not set (repo Settings > Secrets and variables > Actions)"
               exit 1
@@ -76,6 +77,7 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SHEET_URL: ${{ secrets.SHEET_URL }}
         run: python -m sniper -c config.toml "$ACTION"
 
       - name: Save alert history

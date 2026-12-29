@@ -15,6 +15,7 @@ from .matching import is_match
 from .http import HttpError, safe_error
 from .models import Deal, Listing, WantItem
 from .notify import Notifier
+from . import sheet
 from .scoring import buy_under, evaluate
 from .spotify import SpotifyAuth, SpotifyClient, analyze, parse_playlist_ref, to_wants
 from .sources import build_sources
@@ -29,7 +30,16 @@ class ScanFailed(Exception):
 
 
 def scan(cfg: Config, store: Store, dry_run: bool = False, only: str | None = None) -> list[Deal]:
-    wants = load_wantlist(cfg.path(cfg.wantlist))
+    if cfg.sheet_url:
+        try:
+            wants = sheet.fetch_wants(cfg.sheet_url)
+        except (sheet.SheetError, ValueError) as e:
+            raise ScanFailed(f"couldn't read the wantlist from your sheet: {e}") from None
+        if not wants:
+            raise ScanFailed("your sheet's wantlist is empty - import it on the page's Add tab")
+        wants.sort(key=lambda w: w.tier or 9)  # check what you want most first
+    else:
+        wants = load_wantlist(cfg.path(cfg.wantlist))
     if only:
         wants = [w for w in wants if only.lower() in w.label.lower()]
     if cfg.quiet and not cfg.discogs_token:
@@ -42,8 +52,22 @@ def scan(cfg: Config, store: Store, dry_run: bool = False, only: str | None = No
     attempts = failures = 0
 
     found: dict[str, Deal] = {}
+    prices: list[dict] = []
+    report_errors: list[str] = []
+
+    def flush(deals_rows: list[dict] | None = None) -> None:
+        if dry_run or not cfg.sheet_url or not (prices or deals_rows):
+            return
+        try:
+            sheet.report(cfg.sheet_url, list(prices), deals_rows or [])
+            prices.clear()
+        except sheet.SheetError as e:
+            report_errors.append(str(e))
+            print(f"  ! couldn't update the sheet: {e}")
+
     for want in wants:
         ref = guide.reference(want)
+        best: tuple[float, str] | None = None
         for src in sources:
             attempts += 1
             try:
@@ -56,9 +80,23 @@ def scan(cfg: Config, store: Store, dry_run: bool = False, only: str | None = No
             for l in listings:
                 if not l.exact and not is_match(want, l.title, cfg.match_threshold, extra_text=l.condition):
                     continue
+                if not l.is_auction and l.currency.upper() == cfg.currency.upper() and l.price > 0:
+                    ship = l.shipping if l.shipping is not None else (0.0 if l.local else cfg.default_shipping)
+                    if best is None or l.price + ship < best[0]:
+                        best = (round(l.price + ship, 2), l.url)
                 deal = evaluate(want, l, ref, cfg)
                 if deal and (l.key not in found or deal.score > found[l.key].score):
                     found[l.key] = deal
+
+        prices.append({
+            "artist": want.artist, "title": want.title,
+            "best_price": best[0] if best else None, "best_url": best[1] if best else None,
+            # Only a real price guide or your own figure counts as "what it's worth".
+            "vg_value": ref.value if ref and ref.basis != "Discogs lowest listing" else None,
+            "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        })
+        if len(prices) >= 25:  # fill the page as the scan goes
+            flush()
 
     if wants and guide.lookups and guide.failures == guide.lookups:
         raise ScanFailed("every Discogs lookup failed - check DISCOGS_TOKEN")
@@ -78,9 +116,16 @@ def scan(cfg: Config, store: Store, dry_run: bool = False, only: str | None = No
     if not dry_run:
         for d in fresh:
             store.record_alert(d)
+    flush([{
+        "found_at": datetime.now().strftime("%Y-%m-%d %H:%M"), "kind": d.tier, "tier": d.want.tier,
+        "artist": d.want.artist, "title": d.want.title, "total": d.total, "source": d.listing.source,
+        "url": d.listing.url, "local": str(d.listing.local).lower(), "why": "; ".join(d.reasons),
+    } for d in fresh])
     print(f"  {len(deals)} deal(s) found, {len(fresh)} new alert(s)")
     if failures:
         print(f"  ({failures} of {attempts} source searches failed)")
+    if report_errors:
+        raise ScanFailed("alerts were handled, but the sheet could not be updated")
     return fresh
 
 
@@ -109,6 +154,14 @@ def cmd_check_keys(cfg: Config) -> int:
             ok = False
     else:
         print("eBay: not set yet (skipped)")
+    if cfg.sheet_url:
+        try:
+            print(f"Sheet: OK ({len(sheet.fetch_wants(cfg.sheet_url))} albums wanted)")
+        except (sheet.SheetError, ValueError) as e:
+            print(f"Sheet: FAILED - {e}")
+            ok = False
+    else:
+        print("Sheet: not set (using WANTLIST_CSV)")
     n = Notifier(cfg)
     print("Alerts: " + ("a channel is configured (run test-notify to try it)" if n.has_remote_channel() else "no channel set yet (NTFY_TOPIC / DISCORD_WEBHOOK)"))
     return 0 if ok else 1

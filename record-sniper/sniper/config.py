@@ -17,6 +17,11 @@ class Config:
     default_shipping: float = 5.0
     deal_ratio: float = 0.6
     steal_ratio: float = 0.4
+    tier1_deal_ratio: float = 0.75  # wanted most: alert at looser prices
+    tier1_steal_ratio: float = 0.5
+    tier2_deal_ratio: float = 0.65
+    tier2_steal_ratio: float = 0.42
+    sheet_url: str = ""  # private Google Sheet web app link (includes its key)
     resale_fee_pct: float = 0.15
     min_flip_profit: float = 10.0
     match_threshold: float = 0.8
@@ -81,7 +86,8 @@ def load_config(path: str | Path | None) -> Config:
     g = raw.get("general", {})
     for k in (
         "home_zip", "country", "currency", "local_radius_miles", "default_shipping", "deal_ratio",
-        "steal_ratio", "resale_fee_pct", "min_flip_profit", "match_threshold", "auction_alert_hours",
+        "steal_ratio", "tier1_deal_ratio", "tier1_steal_ratio",
+        "tier2_deal_ratio", "tier2_steal_ratio", "sheet_url", "resale_fee_pct", "min_flip_profit", "match_threshold", "auction_alert_hours",
         "realert_drop_pct", "max_alerts_per_scan", "wantlist", "db_path",
     ):
         if k in g:
@@ -126,6 +132,7 @@ def load_config(path: str | Path | None) -> Config:
     cfg.ebay_client_id = env.get("EBAY_CLIENT_ID") or cfg.ebay_client_id
     cfg.ebay_client_secret = env.get("EBAY_CLIENT_SECRET") or cfg.ebay_client_secret
     cfg.spotify_client_id = env.get("SPOTIFY_CLIENT_ID") or cfg.spotify_client_id
+    cfg.sheet_url = (env.get("SHEET_URL") or cfg.sheet_url).strip()
     cfg.ntfy_topic = env.get("NTFY_TOPIC") or cfg.ntfy_topic
     cfg.discord_webhook = env.get("DISCORD_WEBHOOK") or cfg.discord_webhook
     if env.get("SMTP_PASSWORD"):
