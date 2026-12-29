@@ -17,6 +17,7 @@ class WantItem:
     must_include: list[str] = field(default_factory=list)  # e.g. ["first press"]
     exclude: list[str] = field(default_factory=list)  # e.g. ["reissue", "2016"]
     notes: str = ""
+    tier: int | None = None  # 1 = want most (alerts at looser prices), 2, or None
 
     @property
     def query(self) -> str:

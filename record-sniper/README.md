@@ -4,6 +4,10 @@ Watches the internet for records on your wantlist, works out what each one is ac
 
 Pure Python 3.11+, no packages to install.
 
+## Phone page
+
+See [sheet/SETUP.md](sheet/SETUP.md) for a private page to view and edit your wantlist, with tiers and current prices.
+
 ## What it does
 
 | Where | How | Notes |
